@@ -85,6 +85,21 @@ namespace FactionGate
             try
             {
                 var identity = req.m_identityRemote;
+                var remoteId = identity.GetSteamID64();
+
+                // Joiners only accept a session from the lobby host. Hosts may accept
+                // joiners so they can request/receive preset sync.
+                if (FactionSession.IsClientNonHost)
+                {
+                    var hostId = FactionSession.TryGetHostSteamId();
+                    if (hostId != 0 && remoteId != hostId)
+                    {
+                        FactionGatePlugin.Log?.LogWarning(
+                            $"FactionGate STEAM rejected session from non-host {remoteId} (host={hostId})");
+                        return;
+                    }
+                }
+
                 SteamNetworkingMessages.AcceptSessionWithUser(ref identity);
             }
             catch (Exception ex)
@@ -160,17 +175,30 @@ namespace FactionGate
         private void ClientRequestFromRemotes()
         {
             var req = BuildRequest();
+            var hostId = FactionSession.TryGetHostSteamId();
             var any = false;
-            foreach (var peer in EnumerateRemoteSteamIds())
+
+            if (hostId != 0)
             {
-                if (SendRaw(peer, req))
+                if (SendRaw(hostId, req))
                     any = true;
+            }
+            else
+            {
+                // Host Player not resolved yet — fall back to remotes, still
+                // reject non-host payloads in HandlePacket.
+                foreach (var peer in EnumerateRemoteSteamIds())
+                {
+                    if (SendRaw(peer, req))
+                        any = true;
+                }
             }
 
             if (any)
             {
                 _clientRequestCount += 1;
-                FactionGatePlugin.Log?.LogInfo($"FactionGate STEAM request #{_clientRequestCount} to host peers…");
+                FactionGatePlugin.Log?.LogInfo(
+                    $"FactionGate STEAM request #{_clientRequestCount} to host={(hostId != 0 ? hostId.ToString() : "peers")}…");
             }
         }
 
@@ -255,6 +283,13 @@ namespace FactionGate
             {
                 if (!FactionSession.IsHostSource)
                     return;
+                // Only answer players actually in this session, not arbitrary Steam peers.
+                if (!IsSessionPeer(peer))
+                {
+                    FactionGatePlugin.Log?.LogWarning(
+                        $"FactionGate STEAM ignored request from non-session peer {peer}");
+                    return;
+                }
                 if (TryBuildPayload(out var payload, out var hash))
                 {
                     SendRaw(peer, payload);
@@ -265,6 +300,10 @@ namespace FactionGate
 
             if (type == MsgAck)
             {
+                if (!FactionSession.IsHostSource)
+                    return;
+                if (!IsSessionPeer(peer))
+                    return;
                 if (bytes.Length < 10)
                     return;
                 var hash = Encoding.ASCII.GetString(bytes, 6, 4);
@@ -277,6 +316,13 @@ namespace FactionGate
             {
                 if (FactionSession.IsHostSource)
                     return;
+                // Critical: only apply cosmetic/skin sync from the lobby host Steam ID.
+                if (!FactionSession.IsTrustedHostPeer(peer))
+                {
+                    FactionGatePlugin.Log?.LogWarning(
+                        $"FactionGate STEAM ignored payload from non-host {peer} (host={FactionSession.TryGetHostSteamId()})");
+                    return;
+                }
                 if (bytes.Length < 14)
                     return;
 
@@ -294,9 +340,21 @@ namespace FactionGate
                 // Join menu may spawn a beat after the payload — keep re-painting briefly.
                 _joinRefreshUntil = Time.unscaledTime + 5f;
                 FactionGatePlugin.Log?.LogInfo(
-                    $"FactionGate STEAM recv presets hash={hash} bytes={jsonLen} from {peer}");
+                    $"FactionGate STEAM recv presets hash={hash} bytes={jsonLen} from host {peer}");
                 SendRaw(peer, BuildAck(hash));
             }
+        }
+
+        private static bool IsSessionPeer(ulong steamId)
+        {
+            if (steamId == 0)
+                return false;
+            foreach (var id in EnumerateRemoteSteamIds())
+            {
+                if (id == steamId)
+                    return true;
+            }
+            return false;
         }
 
         private static bool SendRaw(ulong steamId, byte[] data)
@@ -473,6 +531,49 @@ namespace FactionGate
                     return false;
                 }
             }
+        }
+
+        /// <summary>
+        /// Steam ID of the lobby host via Nuclear Option's Player.IsHostPlayer.
+        /// Returns 0 if not resolved yet.
+        /// </summary>
+        public static ulong TryGetHostSteamId()
+        {
+            try
+            {
+                var players = UnityEngine.Object.FindObjectsOfType<NuclearOption.Networking.Player>();
+                if (players == null)
+                    return 0;
+
+                foreach (var p in players)
+                {
+                    if (p == null || !p.IsHostPlayer)
+                        continue;
+
+                    if (p.SteamID != 0)
+                        return p.SteamID;
+                    if (p.CSteamID.m_SteamID != 0)
+                        return p.CSteamID.m_SteamID;
+                }
+            }
+            catch (Exception ex)
+            {
+                FactionGatePlugin.Log?.LogDebug($"FactionGate host SteamId resolve failed: {ex.Message}");
+            }
+
+            return 0;
+        }
+
+        public static bool IsTrustedHostPeer(ulong peerSteamId)
+        {
+            if (peerSteamId == 0)
+                return false;
+
+            var hostId = TryGetHostSteamId();
+            if (hostId == 0)
+                return false; // fail closed until host Player is known
+
+            return peerSteamId == hostId;
         }
     }
 }
