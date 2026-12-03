@@ -18,6 +18,12 @@ USSR
 UNSC / Insurrectionists / Super Earth / Automatons / Brotherhood of Steel / UKUS / AUKUS
   User-provided flag PNGs (replace earlier local placeholders).
 
+Ixiar Federation
+  Custom black/purple alien faction flag generated for DarkSkies FactionGate.
+
+Onyx Group / Blackstone PMC
+  Custom shadowy PMC faction flags generated for DarkSkies FactionGate.
+
 Fiction factions (Chernarus, Takistan, CSAT, Ace Combat, Helldivers,
 Marathon, C&C, Fallout, Warhammer 40k, Cyberpunk, etc.)
   Original solid-color label placeholders generated locally for join-UI use only.
